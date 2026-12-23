@@ -26,6 +26,14 @@ export interface GPSDiagnostics {
   lastError: string | null;
 }
 
+export interface LocationProbe {
+  ok: boolean;
+  code?: number;
+  message?: string;
+  accuracy?: number;
+  permission?: string;
+}
+
 const SESSION_KEY = 'activeRun';
 
 export class GPSService {
@@ -102,6 +110,66 @@ export class GPSService {
       lastRawFixAgeMs: this.lastRawFixAt > 0 ? Date.now() - this.lastRawFixAt : 0,
       lastError: this.lastError,
     };
+  }
+
+  // Read the current browser permission without prompting the user.
+  async getPermissionState(): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
+    if (!('geolocation' in navigator)) return 'unknown';
+    if (!navigator.permissions) return 'unknown';
+    try {
+      const perm = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+      this.permissionStatus = perm.state;
+      this.emitDiagnostics();
+      return perm.state as 'granted' | 'denied' | 'prompt';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  // One-off permission and location probe for onboarding. Does not start a run.
+  probeLocation(timeoutMs = 15000): Promise<LocationProbe> {
+    return new Promise((resolve) => {
+      if (!('geolocation' in navigator)) {
+        this.lastError = 'Geolocation is not supported by this browser.';
+        this.gpsState = 'error';
+        this.emitDiagnostics();
+        resolve({ ok: false, code: 2, message: this.lastError });
+        return;
+      }
+      this.gpsState = 'WAITING_FOR_GPS';
+      this.lastError = null;
+      this.lastAccuracy = null;
+      this.emitDiagnostics();
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const accuracy = pos.coords.accuracy ?? 0;
+          this.permissionStatus = 'granted';
+          this.lastAccuracy = accuracy;
+          this.lastRawFixAt = Date.now();
+          this.gpsState = 'active';
+          this.emitDiagnostics();
+          resolve({ ok: true, permission: 'granted', accuracy, message: 'Location ready.' });
+        },
+        (err) => {
+          let message = 'Could not get your location.';
+          if (err.code === 1) {
+            this.permissionStatus = 'denied';
+            this.gpsState = 'error';
+            message = 'Location permission was denied.';
+          } else if (err.code === 2) {
+            this.gpsState = 'error';
+            message = 'Location is unavailable right now.';
+          } else if (err.code === 3) {
+            this.gpsState = 'WAITING_FOR_GPS';
+            message = 'GPS signal timed out.';
+          }
+          this.lastError = message;
+          this.emitDiagnostics();
+          resolve({ ok: false, code: err.code, message });
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: timeoutMs }
+      );
+    });
   }
 
   async start(): Promise<void> {

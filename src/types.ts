@@ -32,6 +32,8 @@ export type RunStatus = 'idle' | 'running' | 'paused' | 'stopped';
 
 export interface Activity {
   id: string;
+  // Owner ID is stamped by saveActivity; optional here because GPS creates the object before persistence.
+  userId?: string;
   startTime: number;
   endTime: number;
   distanceMeters: number;
@@ -50,7 +52,9 @@ export interface Activity {
 
 export interface Profile {
   id: string;
+  userId?: string;
   name: string;
+  email?: string;
   weightKg: number;
   selectedCharacter: string;
   bio?: string;

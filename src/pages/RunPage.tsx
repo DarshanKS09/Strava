@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Play, Pause, Square, AlertTriangle, ChevronDown, ChevronUp, Check } from 'lucide-react';
+import { Play, Pause, Square, AlertTriangle, ChevronDown, ChevronUp, Check, RefreshCw } from 'lucide-react';
 import { gps, GPSService, type GPSDiagnostics } from '../services/gps';
 import { formatDuration, formatPace } from '../services/stats';
 import MapView from '../components/MapView';
 import { acquireWakeLock, releaseWakeLock } from '../services/wakelock';
 import { useRunStore } from '../store/runStore';
 import { useProfile } from '../hooks/useProfile';
+import { useGeolocationPermission } from '../hooks/useGeolocationPermission';
 import { activityTitle, formatDateLong, formatClock } from '../utils/activity';
 import type { GPSPoint, RunStats, Activity } from '../types';
 
@@ -20,6 +21,7 @@ function gpsChip(state: string | undefined): { cls: string; label: string } {
 
 export default function RunPage() {
   const { profile } = useProfile();
+  const { permission: geoPermission, refresh: refreshPermission } = useGeolocationPermission();
   const setRunStatus = useRunStore((s) => s.setStatus);
 
   const [status, setStatus] = useState<'idle' | 'running' | 'paused' | 'stopped'>('idle');
@@ -38,6 +40,10 @@ export default function RunPage() {
 
   useEffect(() => {
     let cancelled = false;
+    if (geoPermission !== 'granted') {
+      setIdlePoint(null);
+      return;
+    }
     if ('geolocation' in navigator) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
@@ -57,7 +63,7 @@ export default function RunPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [geoPermission]);
 
   useEffect(() => {
     const recovered = GPSService.recoverSession();
@@ -70,6 +76,7 @@ export default function RunPage() {
     gps.setOnPoint((p) => setPoints((prev) => [...prev, p]));
     gps.setOnStatsUpdate(setStats);
     gps.setOnSignalChange(setSignalLost);
+    gps.setOnError((msg) => setError(msg));
     gps.setOnDiagnosticsChange(setDiagnostics);
     return () => {
       gps.setOnStatusChange(() => {});
@@ -77,6 +84,7 @@ export default function RunPage() {
       gps.setOnPoint(() => {});
       gps.setOnStatsUpdate(() => {});
       gps.setOnSignalChange(() => {});
+      gps.setOnError(() => {});
     };
   }, []);
 
@@ -105,6 +113,14 @@ export default function RunPage() {
     setPoints([]);
     setStats(null);
     setFinished(null);
+    if (geoPermission === 'denied') {
+      setError('Location permission is blocked. Allow location access for this site in Chrome settings, then try again.');
+      return;
+    }
+    if (geoPermission === 'unsupported') {
+      setError('This browser does not support location access.');
+      return;
+    }
     try {
       await gps.start();
     } catch (e) {
@@ -204,6 +220,11 @@ export default function RunPage() {
         {signalLost && (
           <div className="alert alert-error">
             <AlertTriangle size={16} /> GPS signal lost. Trying to recover...
+          </div>
+        )}
+        {geoPermission === 'denied' && !error && (
+          <div className="alert alert-error">
+            <AlertTriangle size={16} /> Location permission was revoked. Allow location access in Chrome settings to continue tracking.
           </div>
         )}
 
@@ -315,6 +336,28 @@ export default function RunPage() {
           <AlertTriangle size={16} /> {error}
         </div>
       )}
+      {geoPermission === 'denied' && (
+        <div className="card permission-help">
+          <div className="alert alert-warn">
+            <AlertTriangle size={16} /> Location permission is blocked
+          </div>
+          <p className="muted" style={{ marginTop: 10 }}>
+            Stride needs location access to record your route, distance, pace and elevation.
+          </p>
+          <ol className="instruction-list">
+            <li>Tap the lock or site controls icon next to the address bar.</li>
+            <li>Open Site settings or Permissions.</li>
+            <li>Set Location to Allow.</li>
+            <li>Return to Stride and tap Check again.</li>
+          </ol>
+          <p className="muted" style={{ marginTop: 10 }}>
+            On Android, also check that Location is turned on in your device settings.
+          </p>
+          <button className="btn btn-secondary btn-block" style={{ marginTop: 12 }} onClick={refreshPermission}>
+            <RefreshCw size={16} /> Check again
+          </button>
+        </div>
+      )}
       <div className="card record-shell">
         <MapView points={idlePoint ? [idlePoint] : []} showStartEnd={false} height={240} />
         <div className="record-status-row">
@@ -325,7 +368,16 @@ export default function RunPage() {
             {idlePoint ? `Accuracy ±${Math.round(idlePoint.accuracy)} m` : 'Allow location access'}
           </span>
         </div>
-        <button className="start-btn" onClick={handleStart}>
+        {geoPermission === 'granted' && (
+          <span className="gps-chip active" style={{ alignSelf: 'flex-start' }}>
+            <span className="dot" /> Location permission granted
+          </span>
+        )}
+        <button
+          className="start-btn"
+          onClick={handleStart}
+          disabled={geoPermission === 'denied' || geoPermission === 'unsupported'}
+        >
           <Play size={20} /> START RUN
         </button>
         <p className="muted center">Track distance, pace and elevation. Your route is saved on this device.</p>

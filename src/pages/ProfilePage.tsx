@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Pencil, Route, Trophy } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { LogOut, Pencil, Route, Trophy } from 'lucide-react';
 import { getActivities, saveProfile } from '../db';
 import type { Activity, Profile } from '../types';
 import { CHARACTERS } from '../types';
 import { useProfile } from '../hooks/useProfile';
+import { useAuth } from '../auth/AuthContext';
 import { formatDuration, formatPace } from '../services/stats';
 import {
   activityTitle,
@@ -16,6 +17,8 @@ import {
 } from '../utils/activity';
 
 export default function ProfilePage() {
+  const navigate = useNavigate();
+  const { user, signOut } = useAuth();
   const { profile, setProfile, loading } = useProfile();
   const [activities, setActivities] = useState<Activity[]>([]);
   const [actsLoading, setActsLoading] = useState(true);
@@ -24,6 +27,7 @@ export default function ProfilePage() {
   const [draftWeight, setDraftWeight] = useState('70');
   const [draftBio, setDraftBio] = useState('');
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -58,6 +62,25 @@ export default function ProfilePage() {
   const name = profile.name.trim() || 'Runner';
   const initial = name.charAt(0).toUpperCase();
   const recent = activities.slice(0, 5);
+  const avatarUrl =
+    typeof user?.user_metadata?.avatar_url === 'string' ? user.user_metadata.avatar_url : null;
+  const memberSince = user?.created_at
+    ? new Date(user.created_at).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : null;
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await signOut();
+    } finally {
+      setLoggingOut(false);
+      navigate('/login', { replace: true });
+    }
+  };
 
   const persist = async (next: Profile, message?: string) => {
     const withTotals: Profile = {
@@ -105,9 +128,14 @@ export default function ProfilePage() {
 
       <section className="card">
         <div className="profile-head">
-          <div className="avatar avatar-lg">{initial}</div>
+          {avatarUrl ? (
+            <img className="avatar avatar-lg" src={avatarUrl} alt={`${name} avatar`} />
+          ) : (
+            <div className="avatar avatar-lg">{initial}</div>
+          )}
           <div className="profile-identity">
             <div className="profile-name">{name}</div>
+            {user?.email && <div className="profile-account-email">{user.email}</div>}
             <div className="profile-bio">{profile.bio ? profile.bio : 'No bio yet.'}</div>
           </div>
           <button className="icon-btn" onClick={openEdit} aria-label="Edit profile" title="Edit profile">
@@ -119,6 +147,30 @@ export default function ProfilePage() {
             {savedMsg}
           </div>
         )}
+      </section>
+
+      <section className="card">
+        <div className="section-title">Account</div>
+        <div className="account-info" style={{ marginTop: 8 }}>
+          <div className="info-row">
+            <span className="info-key">Full name</span>
+            <span className="info-val">{name}</span>
+          </div>
+          <div className="info-row">
+            <span className="info-key">Email</span>
+            <span className="info-val">{user?.email ?? 'Not available'}</span>
+          </div>
+          <div className="info-row">
+            <span className="info-key">Account type</span>
+            <span className="info-val">Email and password</span>
+          </div>
+          {memberSince && (
+            <div className="info-row">
+              <span className="info-key">Member since</span>
+              <span className="info-val">{memberSince}</span>
+            </div>
+          )}
+        </div>
       </section>
 
       {editing && (
@@ -295,6 +347,17 @@ export default function ProfilePage() {
             </Link>
           ))
         )}
+      </section>
+
+      <section className="card">
+        <div className="section-title">Session</div>
+        <p className="muted" style={{ marginTop: 8, marginBottom: 12 }}>
+          Signed in as {user?.email ?? name}. Logging out clears this device session. Your saved runs
+          stay on this device for your account.
+        </p>
+        <button className="btn btn-danger btn-block" onClick={handleLogout} disabled={loggingOut}>
+          <LogOut size={16} /> {loggingOut ? 'Logging out...' : 'Log out'}
+        </button>
       </section>
     </div>
   );
