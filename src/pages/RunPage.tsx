@@ -13,7 +13,6 @@ export default function RunPage() {
   const [stats, setStats] = useState<RunStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [signalLost, setSignalLost] = useState(false);
-  const [gpsState, setGpsState] = useState<string>('idle');
   const [diagnostics, setDiagnostics] = useState<GPSDiagnostics | null>(null);
 
   useEffect(() => {
@@ -29,10 +28,8 @@ export default function RunPage() {
     gps.setOnPoint((p) => setPoints((prev) => [...prev, p]));
     gps.setOnStatsUpdate(setStats);
     gps.setOnSignalChange(setSignalLost);
-    gps.setOnGpsStateChange(setGpsState);
     gps.setOnDiagnosticsChange(setDiagnostics);
     return () => {
-      gps.setOnGpsStateChange(() => {});
       gps.setOnDiagnosticsChange(() => {});
       gps.setOnPoint(() => {});
       gps.setOnStatsUpdate(() => {});

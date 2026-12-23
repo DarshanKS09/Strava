@@ -37,7 +37,6 @@ export class GPSService {
   private pauseStart: number = 0;
   private recordedPoints: GPSPoint[] = [];
   private weightKg: number = 70;
-  private lastFixAt: number = 0;
   private signalLost: boolean = false;
   private tickTimer: number | null = null;
   private nextPointReanchor: boolean = false;
@@ -131,7 +130,6 @@ export class GPSService {
 
     this.reset();
     this.startTime = Date.now();
-    this.lastFixAt = this.startTime;
     this.lastRawFixAt = 0; // No raw fix yet
     this.gpsState = 'WAITING_FOR_GPS';
     this.rawCallbackCount = 0;
@@ -170,7 +168,6 @@ export class GPSService {
     this.status = 'running';
     this.lastPoint = null;
     this.nextPointReanchor = true;
-    this.lastFixAt = Date.now();
     this.lastRawFixAt = 0; // Reset - need new raw fix
     this.gpsState = 'WAITING_FOR_GPS';
     this.startWatch();
@@ -236,9 +233,10 @@ export class GPSService {
       this.emitDiagnostics();
     } catch (e: any) {
       this.watcherActive = false;
-      this.lastError = e?.message || 'Failed to start GPS watch';
+      const message = e?.message || 'Failed to start GPS watch';
+      this.lastError = message;
       this.gpsState = 'error';
-      this.onError?.(this.lastError);
+      this.onError?.(message);
       this.onGpsStateChange?.(this.gpsState);
       this.emitDiagnostics();
     }
@@ -327,7 +325,7 @@ export class GPSService {
 
     this.recordedPoints.push(point);
     this.lastPoint = point;
-    this.lastFixAt = Date.now();
+    this.lastRawFixAt = Date.now();
 
     // Transition from waiting to active
     if (this.gpsState === 'WAITING_FOR_GPS') {
@@ -402,7 +400,7 @@ export class GPSService {
     this.recordedPoints = [];
     this.pauses = [];
     this.pauseStart = 0;
-    this.lastFixAt = 0;
+    this.lastRawFixAt = 0;
     this.signalLost = false;
     this.nextPointReanchor = false;
     this.gpsState = 'idle';
