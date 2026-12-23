@@ -1,27 +1,69 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { Play, Pause, Square, AlertTriangle, ChevronDown, ChevronUp, Check } from 'lucide-react';
 import { gps, GPSService, type GPSDiagnostics } from '../services/gps';
 import { formatDuration, formatPace } from '../services/stats';
 import MapView from '../components/MapView';
 import { acquireWakeLock, releaseWakeLock } from '../services/wakelock';
-import type { GPSPoint, RunStats } from '../types';
+import { useRunStore } from '../store/runStore';
+import { useProfile } from '../hooks/useProfile';
+import { activityTitle, formatDateLong, formatClock } from '../utils/activity';
+import type { GPSPoint, RunStats, Activity } from '../types';
+
+function gpsChip(state: string | undefined): { cls: string; label: string } {
+  if (state === 'active') return { cls: 'active', label: 'GPS active' };
+  if (state === 'lost') return { cls: 'lost', label: 'GPS signal lost' };
+  if (state === 'error') return { cls: 'error', label: 'GPS error' };
+  if (state === 'WAITING_FOR_GPS') return { cls: 'waiting', label: 'Acquiring GPS' };
+  return { cls: '', label: 'GPS idle' };
+}
 
 export default function RunPage() {
-  const navigate = useNavigate();
+  const { profile } = useProfile();
+  const setRunStatus = useRunStore((s) => s.setStatus);
+
   const [status, setStatus] = useState<'idle' | 'running' | 'paused' | 'stopped'>('idle');
   const [points, setPoints] = useState<GPSPoint[]>([]);
   const [stats, setStats] = useState<RunStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [signalLost, setSignalLost] = useState(false);
   const [diagnostics, setDiagnostics] = useState<GPSDiagnostics | null>(null);
+  const [idlePoint, setIdlePoint] = useState<GPSPoint | null>(null);
+  const [showDiag, setShowDiag] = useState(false);
+  const [finished, setFinished] = useState<Activity | null>(null);
+
+  useEffect(() => {
+    if (profile) gps.setWeight(profile.weightKg);
+  }, [profile]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if ('geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (cancelled) return;
+          setIdlePoint({
+            lat: pos.coords.latitude,
+            lon: pos.coords.longitude,
+            alt: pos.coords.altitude ?? null,
+            accuracy: pos.coords.accuracy ?? 0,
+            timestamp: pos.timestamp || Date.now(),
+          });
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 30000, timeout: 10000 }
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const recovered = GPSService.recoverSession();
     if (recovered && recovered.status === 'running' && recovered.points.length > 0) {
       gps.restore(recovered);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPoints([...recovered.points]);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setStatus('paused');
     }
     gps.setOnStatusChange(setStatus);
@@ -30,6 +72,7 @@ export default function RunPage() {
     gps.setOnSignalChange(setSignalLost);
     gps.setOnDiagnosticsChange(setDiagnostics);
     return () => {
+      gps.setOnStatusChange(() => {});
       gps.setOnDiagnosticsChange(() => {});
       gps.setOnPoint(() => {});
       gps.setOnStatsUpdate(() => {});
@@ -38,13 +81,17 @@ export default function RunPage() {
   }, []);
 
   useEffect(() => {
+    setRunStatus(status);
+  }, [status, setRunStatus]);
+
+  useEffect(() => {
     if (status === 'running') {
-      acquireWakeLock().then(() => {}).catch(() => {});
+      acquireWakeLock().catch(() => {});
     } else {
       releaseWakeLock();
     }
     const visChange = () => {
-      if (status === 'running') acquireWakeLock().then(() => {}).catch(() => {});
+      if (status === 'running') acquireWakeLock().catch(() => {});
     };
     document.addEventListener('visibilitychange', visChange);
     return () => {
@@ -57,10 +104,11 @@ export default function RunPage() {
     setError(null);
     setPoints([]);
     setStats(null);
+    setFinished(null);
     try {
       await gps.start();
-    } catch (e: any) {
-      setError(e?.message || 'Failed to start GPS');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to start GPS');
     }
   };
 
@@ -73,74 +121,221 @@ export default function RunPage() {
       GPSService.clearSession();
       releaseWakeLock();
       setPoints([]);
-      navigate(`/replay/${activity.id}`);
-    } catch (e: any) {
-      setError(e?.message || 'Failed to stop');
+      setFinished(activity);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to stop');
     }
+  };
+
+  const handleNewRun = () => {
+    setFinished(null);
+    setPoints([]);
+    setStats(null);
+    setError(null);
   };
 
   const isRunning = status === 'running';
   const isPaused = status === 'paused';
 
+  if (finished) {
+    return (
+      <div className="page record-page">
+        <header className="page-header">
+          <h1 className="page-title">Run Saved</h1>
+        </header>
+        <div className="card finish-card">
+          <div className="finish-check">
+            <Check size={28} />
+          </div>
+          <div className="finish-head">
+            <h2>{activityTitle(finished.startTime)}</h2>
+            <p className="muted">
+              {formatDateLong(finished.startTime)} · {formatClock(finished.startTime)}
+            </p>
+          </div>
+          <div className="finish-grid">
+            <div className="record-metric">
+              <div className="record-metric-value">{(finished.distanceMeters / 1000).toFixed(2)}</div>
+              <div className="record-metric-label">Distance (km)</div>
+            </div>
+            <div className="record-metric">
+              <div className="record-metric-value">{formatDuration(finished.durationMs)}</div>
+              <div className="record-metric-label">Moving time</div>
+            </div>
+            <div className="record-metric">
+              <div className="record-metric-value">{formatPace(finished.avgPaceMinPerKm)}</div>
+              <div className="record-metric-label">Avg pace /km</div>
+            </div>
+            <div className="record-metric">
+              <div className="record-metric-value">{Math.round(finished.elevationGainM)}</div>
+              <div className="record-metric-label">Elevation (m)</div>
+            </div>
+          </div>
+          <div className="finish-actions">
+            <Link className="btn btn-primary" to={`/activity/${finished.id}`}>
+              View Activity
+            </Link>
+            <Link className="btn btn-secondary" to={`/replay/${finished.id}`}>
+              <Play size={16} /> 3D Replay
+            </Link>
+            <button className="btn btn-ghost" onClick={handleNewRun}>
+              New Run
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const chip = gpsChip(diagnostics?.gpsState);
+  const distanceKm = (stats?.distanceMeters ?? 0) / 1000;
+
+  if (isRunning || isPaused) {
+    return (
+      <div className="page record-page">
+        <header className="page-header">
+          <h1 className="page-title">{isPaused ? 'Paused' : 'Recording'}</h1>
+        </header>
+        {error && (
+          <div className="alert alert-error">
+            <AlertTriangle size={16} /> {error}
+          </div>
+        )}
+        {signalLost && (
+          <div className="alert alert-error">
+            <AlertTriangle size={16} /> GPS signal lost. Trying to recover...
+          </div>
+        )}
+
+        <div className="record-live-header">
+          <span className={`record-status-badge ${isPaused ? 'paused' : ''}`}>
+            {isPaused ? 'PAUSED' : 'RECORDING'}
+          </span>
+          <span className={`gps-chip ${chip.cls}`}>
+            <span className="dot" /> {chip.label}
+          </span>
+        </div>
+
+        <div className="record-metrics">
+          <div className="record-metric record-metric-main">
+            <div className="record-metric-value">{distanceKm.toFixed(2)}</div>
+            <div className="record-metric-label">Distance (km)</div>
+          </div>
+          <div className="record-metric">
+            <div className="record-metric-value">{formatDuration(stats?.movingMs ?? 0)}</div>
+            <div className="record-metric-label">Duration</div>
+          </div>
+          <div className="record-metric">
+            <div className="record-metric-value">{formatPace(stats?.currentPaceMinPerKm ?? Infinity)}</div>
+            <div className="record-metric-label">Current pace /km</div>
+          </div>
+          <div className="record-metric">
+            <div className="record-metric-value">{formatPace(stats?.avgPaceMinPerKm ?? Infinity)}</div>
+            <div className="record-metric-label">Average pace /km</div>
+          </div>
+          <div className="record-metric">
+            <div className="record-metric-value">{Math.round(stats?.elevationGainM ?? 0)}</div>
+            <div className="record-metric-label">Elevation gain (m)</div>
+          </div>
+        </div>
+
+        <MapView points={points} height={220} />
+
+        <div className="record-controls">
+          {isRunning ? (
+            <button className="ctrl-btn ctrl-pause" onClick={handlePause}>
+              <Pause size={18} /> Pause
+            </button>
+          ) : (
+            <button className="ctrl-btn ctrl-resume" onClick={handleResume}>
+              <Play size={18} /> Resume
+            </button>
+          )}
+          <button className="ctrl-btn ctrl-finish" onClick={handleStop}>
+            <Square size={18} /> Finish
+          </button>
+        </div>
+
+        {diagnostics && (
+          <div>
+            <button className="diag-toggle" onClick={() => setShowDiag((s) => !s)}>
+              GPS details {showDiag ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {showDiag && (
+              <div className="diag-panel">
+                <div className="diag-item">
+                  <span className="diag-label">State</span>
+                  <span className="diag-value">{diagnostics.gpsState}</span>
+                </div>
+                <div className="diag-item">
+                  <span className="diag-label">Watcher</span>
+                  <span className="diag-value">{diagnostics.watcherActive ? 'Active' : 'Inactive'}</span>
+                </div>
+                <div className="diag-item">
+                  <span className="diag-label">Raw callbacks</span>
+                  <span className="diag-value">{diagnostics.rawCallbackCount}</span>
+                </div>
+                <div className="diag-item">
+                  <span className="diag-label">Accepted</span>
+                  <span className="diag-value">{diagnostics.acceptedPointCount}</span>
+                </div>
+                <div className="diag-item">
+                  <span className="diag-label">Rejected</span>
+                  <span className="diag-value">{diagnostics.rejectedPointCount}</span>
+                </div>
+                <div className="diag-item">
+                  <span className="diag-label">Accuracy</span>
+                  <span className="diag-value">
+                    {diagnostics.lastAccuracy !== null ? `${Math.round(diagnostics.lastAccuracy)} m` : 'N/A'}
+                  </span>
+                </div>
+                <div className="diag-item">
+                  <span className="diag-label">Fix age</span>
+                  <span className="diag-value">{Math.floor(diagnostics.lastRawFixAgeMs / 1000)}s</span>
+                </div>
+                <div className="diag-item">
+                  <span className="diag-label">Last error</span>
+                  <span className="diag-value">{diagnostics.lastError || 'None'}</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div style={{ padding: '1rem', maxWidth: 900, margin: '0 auto' }}>
-      <h1>Run Tracker</h1>
-      {error && <div style={{ color: 'red', marginBottom: '1rem' }}>{error}</div>}
-
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
-        {status === 'idle' && <button onClick={handleStart}>Start Run</button>}
-        {isRunning && <button onClick={handlePause}>Pause</button>}
-        {isPaused && <button onClick={handleResume}>Resume</button>}
-        {(isRunning || isPaused) && <button onClick={handleStop}>Stop</button>}
-      </div>
-
-      <div style={{ marginBottom: '1rem' }}>
-        <strong>Status:</strong> {status}
-      </div>
-
-      {signalLost || diagnostics?.gpsState === 'lost' && (
-        <div style={{ marginBottom: '1rem', color: '#dc2626', background: '#fee2e2', padding: '0.5rem 1rem', borderRadius: 6, fontSize: 14 }}>
-          GPS signal lost. Trying to recover...
+    <div className="page record-page">
+      <header className="page-header">
+        <h1 className="page-title">Record</h1>
+      </header>
+      {error && (
+        <div className="alert alert-error">
+          <AlertTriangle size={16} /> {error}
         </div>
       )}
-      {diagnostics && (
-        <div style={{ marginBottom: '1rem', background: '#e5e7eb', padding: '0.5rem 1rem', borderRadius: 6, fontSize: 12 }}>
-          <div style={{ fontSize: 12, color: '#666' }}><strong>GPS State:</strong> {diagnostics.gpsState}</div>
-          <div style={{ fontSize: 12, color: '#666' }}><strong>Watcher:</strong> {diagnostics.watcherActive ? 'Active' : 'Inactive'}</div>
-          <div style={{ fontSize: 12, color: '#666' }}><strong>Raw callbacks:</strong> {diagnostics.rawCallbackCount}</div>
-          <div style={{ fontSize: 12, color: '#666' }}><strong>Accepted:</strong> {diagnostics.acceptedPointCount}</div>
-          <div style={{ fontSize: 12, color: '#666' }}><strong>Rejected:</strong> {diagnostics.rejectedPointCount}</div>
-          <div style={{ fontSize: 12, color: '#666' }}><strong>Last accuracy:</strong> {diagnostics.lastAccuracy !== null ? diagnostics.lastAccuracy + ' m' : 'N/A'} meters</div>
-          <div style={{ fontSize: 12, color: '#666' }}><strong>Fix age:</strong> {diagnostics.lastRawFixAgeMs > 0 ? Math.floor(diagnostics.lastRawFixAgeMs / 1000) + 's' : '0s'} since last raw update</div>
-          <div style={{ fontSize: 12, color: '#666' }}><strong>Error:</strong> {diagnostics.lastError || 'None'}</div>
+      <div className="card record-shell">
+        <MapView points={idlePoint ? [idlePoint] : []} showStartEnd={false} height={240} />
+        <div className="record-status-row">
+          <span className={`gps-chip ${idlePoint ? 'waiting' : ''}`}>
+            <span className="dot" /> {idlePoint ? 'Location ready' : 'Waiting for location'}
+          </span>
+          <span className="muted">
+            {idlePoint ? `Accuracy ±${Math.round(idlePoint.accuracy)} m` : 'Allow location access'}
+          </span>
         </div>
-      )}
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.5rem', marginBottom: '1rem' }}>
-        <Stat label="Distance" value={`${((stats?.distanceMeters ?? 0) / 1000).toFixed(2)} km`} />
-        <Stat label="Elapsed" value={formatDuration(stats?.elapsedMs ?? 0)} />
-        <Stat label="Moving" value={formatDuration(stats?.movingMs ?? 0)} />
-        <Stat label="Speed" value={`${(stats?.currentSpeedKmh ?? 0).toFixed(1)} km/h`} />
-        <Stat label="Avg Speed" value={`${(stats?.avgSpeedKmh ?? 0).toFixed(1)} km/h`} />
-        <Stat label="Pace" value={`${formatPace(stats?.currentPaceMinPerKm ?? Infinity)} min/km`} />
-        <Stat label="Avg Pace" value={`${formatPace(stats?.avgPaceMinPerKm ?? Infinity)} min/km`} />
-        <Stat label="Best Pace" value={`${formatPace(stats?.fastestPaceMinPerKm ?? Infinity)} min/km`} />
-        <Stat label="Elev Gain" value={`${(stats?.elevationGainM ?? 0).toFixed(0)} m`} />
-        <Stat label="Elev Loss" value={`${(stats?.elevationLossM ?? 0).toFixed(0)} m`} />
-        <Stat label="Calories" value={`${stats?.calories ?? 0}`} />
-        <Stat label="Points" value={`${points.length}`} />
+        <button className="start-btn" onClick={handleStart}>
+          <Play size={20} /> START RUN
+        </button>
+        <p className="muted center">Track distance, pace and elevation. Your route is saved on this device.</p>
       </div>
-
-      <MapView points={points} />
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div style={{ border: '1px solid #eee', padding: '0.5rem', borderRadius: 6 }}>
-      <div style={{ fontSize: 12, color: '#666' }}>{label}</div>
-      <div style={{ fontSize: 18, fontWeight: 600 }}>{value}</div>
+      <div className="card">
+        <div className="section-title">How It Works</div>
+        <p className="muted" style={{ marginTop: 8 }}>
+          GPS recording uses your phone&apos;s location. Keep the app open while you run. Pause to stop the moving clock.
+        </p>
+      </div>
     </div>
   );
 }

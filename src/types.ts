@@ -53,6 +53,7 @@ export interface Profile {
   name: string;
   weightKg: number;
   selectedCharacter: string;
+  bio?: string;
   totalDistanceMeters: number;
   totalRunningMs: number;
   totalActivities: number;

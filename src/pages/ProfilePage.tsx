@@ -1,137 +1,301 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { loadProfile, saveProfile, getActivities } from '../db';
-import type { Profile, Activity } from '../types';
+import { Pencil, Route, Trophy } from 'lucide-react';
+import { getActivities, saveProfile } from '../db';
+import type { Activity, Profile } from '../types';
 import { CHARACTERS } from '../types';
-import { formatDuration } from '../services/stats';
-
-const DEFAULT_PROFILE: Profile = {
-  id: 'default',
-  name: 'Runner',
-  weightKg: 70,
-  selectedCharacter: 'runner-blue',
-  totalDistanceMeters: 0,
-  totalRunningMs: 0,
-  totalActivities: 0,
-};
+import { useProfile } from '../hooks/useProfile';
+import { formatDuration, formatPace } from '../services/stats';
+import {
+  activityTitle,
+  aggregate,
+  formatDateLong,
+  monthlyActivities,
+  personalRecords,
+  weeklyActivities,
+} from '../utils/activity';
 
 export default function ProfilePage() {
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const { profile, setProfile, loading } = useProfile();
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [actsLoading, setActsLoading] = useState(true);
+  const [editing, setEditing] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const [draftWeight, setDraftWeight] = useState('70');
+  const [draftBio, setDraftBio] = useState('');
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    (async () => {
-      const p = (await loadProfile()) ?? { ...DEFAULT_PROFILE };
-      const acts = await getActivities();
-      const updated: Profile = {
-        ...p,
-        totalDistanceMeters: acts.reduce((s, a) => s + a.distanceMeters, 0),
-        totalRunningMs: acts.reduce((s, a) => s + a.durationMs, 0),
-        totalActivities: acts.length,
-      };
-      await saveProfile(updated);
-      setProfile(updated);
-      setActivities(acts);
-    })();
+    let cancelled = false;
+    getActivities()
+      .then((list) => {
+        if (cancelled) return;
+        setActivities(list);
+        setActsLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) setActsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  if (!profile) {
+  if (loading || !profile) {
     return (
       <div className="page">
-        <h1>Profile</h1>
-        <p className="muted">Loading profile...</p>
+        <div className="loading-row">
+          <span className="spinner" /> Loading profile...
+        </div>
       </div>
     );
   }
 
-  const updateProfile = (patch: Partial<Profile>) => {
-    setProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+  const totals = aggregate(activities);
+  const week = aggregate(weeklyActivities(activities));
+  const month = aggregate(monthlyActivities(activities));
+  const records = personalRecords(activities);
+  const name = profile.name.trim() || 'Runner';
+  const initial = name.charAt(0).toUpperCase();
+  const recent = activities.slice(0, 5);
+
+  const persist = async (next: Profile, message?: string) => {
+    const withTotals: Profile = {
+      ...next,
+      totalDistanceMeters: totals.distanceMeters,
+      totalRunningMs: totals.movingMs,
+      totalActivities: totals.count,
+    };
+    await saveProfile(withTotals);
+    setProfile(withTotals);
+    if (message) {
+      setSavedMsg(message);
+      setTimeout(() => setSavedMsg(null), 2000);
+    }
   };
 
-  const saveInfo = async () => {
-    if (!profile) return;
-    await saveProfile(profile);
-    setSavedMsg('Profile saved.');
-    setTimeout(() => setSavedMsg(null), 2000);
+  const openEdit = () => {
+    setDraftName(profile.name);
+    setDraftWeight(String(profile.weightKg));
+    setDraftBio(profile.bio ?? '');
+    setEditing(true);
+  };
+
+  const handleSave = async () => {
+    const weight = Number(draftWeight);
+    const next: Profile = {
+      ...profile,
+      name: draftName.trim() || 'Runner',
+      weightKg: isFinite(weight) && weight > 0 ? weight : profile.weightKg,
+      bio: draftBio.trim(),
+    };
+    await persist(next, 'Profile saved.');
+    setEditing(false);
   };
 
   const selectCharacter = async (id: string) => {
-    if (!profile) return;
-    const updated = { ...profile, selectedCharacter: id };
-    setProfile(updated);
-    await saveProfile(updated);
+    await persist({ ...profile, selectedCharacter: id });
   };
 
   return (
     <div className="page">
-      <h1>Profile</h1>
+      <header className="page-header">
+        <h1 className="page-title">Profile</h1>
+      </header>
 
-      <div className="card">
-        <h2>User Information</h2>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem' }}>
-          <label style={{ width: 80 }}>Name</label>
-          <input type="text" value={profile.name} onChange={(e) => updateProfile({ name: e.target.value })} />
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem' }}>
-          <label style={{ width: 80 }}>Weight (kg)</label>
-          <input type="number" value={profile.weightKg} onChange={(e) => updateProfile({ weightKg: Number(e.target.value) || 70 })} />
-        </div>
-        <button className="btn" onClick={saveInfo}>Save Profile</button>
-        {savedMsg && <span style={{ marginLeft: '0.5rem', color: '#16a34a' }}>{savedMsg}</span>}
-      </div>
-
-      <div className="card">
-        <h2>Running Stats</h2>
-        <div className="stats-grid">
-          <Stat label="Total Distance" value={`${(profile.totalDistanceMeters / 1000).toFixed(1)} km`} />
-          <Stat label="Total Time" value={formatDuration(profile.totalRunningMs)} />
-          <Stat label="Activities" value={`${profile.totalActivities}`} />
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>Running Character</h2>
-        <p className="muted">Select the character used in run replays.</p>
-        {CHARACTERS.map((c) => (
-          <div
-            key={c.id}
-            className={`char-card ${c.id === profile.selectedCharacter ? 'selected' : ''}`}
-            onClick={() => selectCharacter(c.id)}
-          >
-            <span style={{ width: 24, height: 24, background: c.color, borderRadius: 4, display: 'inline-block' }} />
-            <span>{c.name}</span>
-            {c.id === profile.selectedCharacter && <span className="badge">Selected</span>}
+      <section className="card">
+        <div className="profile-head">
+          <div className="avatar avatar-lg">{initial}</div>
+          <div className="profile-identity">
+            <div className="profile-name">{name}</div>
+            <div className="profile-bio">{profile.bio ? profile.bio : 'No bio yet.'}</div>
           </div>
-        ))}
-      </div>
+          <button className="icon-btn" onClick={openEdit} aria-label="Edit profile" title="Edit profile">
+            <Pencil size={18} />
+          </button>
+        </div>
+        {savedMsg && (
+          <div className="alert alert-success" style={{ marginTop: 12 }}>
+            {savedMsg}
+          </div>
+        )}
+      </section>
 
-      <div className="card">
-        <h2>Recent Activities</h2>
-        {activities.length === 0 && <p className="muted">No activities yet.</p>}
-        <ul className="activity-list">
-          {activities.slice(0, 10).map((a) => (
-            <li key={a.id} className="activity-item">
-              <div>
-                <div style={{ fontWeight: 600 }}>{new Date(a.startTime).toLocaleString()}</div>
-                <div className="muted">
-                  {(a.distanceMeters / 1000).toFixed(2)} km · {formatDuration(a.durationMs)}
-                </div>
-              </div>
-              <Link to={`/replay/${a.id}`}>Replay</Link>
-            </li>
+      {editing && (
+        <section className="card">
+          <div className="section-title">Edit Profile</div>
+          <div style={{ marginTop: 12 }}>
+            <div className="form-field">
+              <label htmlFor="profile-name">Name</label>
+              <input
+                id="profile-name"
+                type="text"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="profile-weight">Weight (kg)</label>
+              <input
+                id="profile-weight"
+                type="number"
+                value={draftWeight}
+                onChange={(e) => setDraftWeight(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="profile-bio">Bio</label>
+              <textarea
+                id="profile-bio"
+                value={draftBio}
+                onChange={(e) => setDraftBio(e.target.value)}
+                placeholder="Tell people about your running."
+              />
+            </div>
+            <div className="filter-row">
+              <button className="btn btn-primary" onClick={handleSave}>
+                Save
+              </button>
+              <button className="btn btn-ghost" onClick={() => setEditing(false)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <section className="card">
+        <div className="section-title">Lifetime Stats</div>
+        <div className="profile-stats" style={{ marginTop: 12 }}>
+          <div>
+            <div className="summary-stat-value">{(totals.distanceMeters / 1000).toFixed(1)}</div>
+            <div className="summary-stat-label">Total km</div>
+          </div>
+          <div>
+            <div className="summary-stat-value">{totals.count}</div>
+            <div className="summary-stat-label">Runs</div>
+          </div>
+          <div>
+            <div className="summary-stat-value">{formatDuration(totals.movingMs)}</div>
+            <div className="summary-stat-label">Moving time</div>
+          </div>
+          <div>
+            <div className="summary-stat-value">{Math.round(totals.elevationGainM)}</div>
+            <div className="summary-stat-label">Elevation (m)</div>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="section-title">Weekly &amp; Monthly</div>
+        <div className="profile-stats" style={{ marginTop: 12 }}>
+          <div>
+            <div className="summary-stat-value">{(week.distanceMeters / 1000).toFixed(1)}</div>
+            <div className="summary-stat-label">This week km</div>
+          </div>
+          <div>
+            <div className="summary-stat-value">{week.count}</div>
+            <div className="summary-stat-label">This week runs</div>
+          </div>
+          <div>
+            <div className="summary-stat-value">{(month.distanceMeters / 1000).toFixed(1)}</div>
+            <div className="summary-stat-label">This month km</div>
+          </div>
+          <div>
+            <div className="summary-stat-value">{month.count}</div>
+            <div className="summary-stat-label">This month runs</div>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="section-title">Personal Records</div>
+        {records ? (
+          <div className="profile-stats" style={{ marginTop: 12 }}>
+            <div>
+              <div className="summary-stat-value">{(records.longestDistanceMeters / 1000).toFixed(2)} km</div>
+              <div className="summary-stat-label">Longest run</div>
+            </div>
+            <div>
+              <div className="summary-stat-value">{formatDuration(records.longestDurationMs)}</div>
+              <div className="summary-stat-label">Longest time</div>
+            </div>
+            <div>
+              <div className="summary-stat-value">{formatPace(records.bestPaceMinPerKm)}</div>
+              <div className="summary-stat-label">Best pace /km</div>
+            </div>
+            <div>
+              <div className="summary-stat-value">{Math.round(records.biggestElevationM)} m</div>
+              <div className="summary-stat-label">Biggest climb</div>
+            </div>
+          </div>
+        ) : (
+          <p className="muted" style={{ marginTop: 8 }}>
+            Complete a run to set your first personal record.
+          </p>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="section-title">Achievements</div>
+        <div className="empty-state" style={{ marginTop: 12, border: 'none', background: 'var(--bg-secondary)' }}>
+          <div className="empty-icon">
+            <Trophy size={22} />
+          </div>
+          <div className="empty-title">Coming soon</div>
+          <p className="muted">Badges and milestones will appear here in a future update.</p>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="section-title">3D Replay Avatar</div>
+        <p className="muted" style={{ marginTop: 8, marginBottom: 12 }}>
+          Choose the character used in 3D replays.
+        </p>
+        <div className="char-grid">
+          {CHARACTERS.map((c) => (
+            <button
+              key={c.id}
+              className={`char-card ${c.id === profile.selectedCharacter ? 'selected' : ''}`}
+              onClick={() => selectCharacter(c.id)}
+            >
+              <span className="char-swatch" style={{ background: c.color }} />
+              <span>{c.name}</span>
+              {c.id === profile.selectedCharacter && <span className="badge">Selected</span>}
+            </button>
           ))}
-        </ul>
-      </div>
-    </div>
-  );
-}
+        </div>
+      </section>
 
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="stat-card">
-      <div className="stat-label">{label}</div>
-      <div className="stat-value">{value}</div>
+      <section className="stack">
+        <div className="section-title">Recent Activities</div>
+        {actsLoading ? (
+          <div className="loading-row">
+            <span className="spinner" /> Loading...
+          </div>
+        ) : recent.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-icon">
+              <Route size={22} />
+            </div>
+            <div className="empty-title">No activities yet</div>
+            <p className="muted">Your saved runs will appear here.</p>
+          </div>
+        ) : (
+          recent.map((a) => (
+            <Link key={a.id} to={`/activity/${a.id}`} className="activity-row">
+              <div className="activity-row-main">
+                <span className="activity-row-title">{activityTitle(a.startTime)}</span>
+                <span className="activity-row-meta">{formatDateLong(a.startTime)}</span>
+                <span className="activity-row-stats">
+                  <span>{(a.distanceMeters / 1000).toFixed(2)} km</span>
+                  <span>{formatDuration(a.durationMs)}</span>
+                </span>
+              </div>
+            </Link>
+          ))
+        )}
+      </section>
     </div>
   );
 }
