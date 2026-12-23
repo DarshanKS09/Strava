@@ -14,6 +14,18 @@ export interface GPSSession {
   weightKg: number;
 }
 
+export interface GPSDiagnostics {
+  gpsState: string;
+  permissionStatus: string;
+  watcherActive: boolean;
+  rawCallbackCount: number;
+  acceptedPointCount: number;
+  rejectedPointCount: number;
+  lastAccuracy: number | null;
+  lastRawFixAgeMs: number;
+  lastError: string | null;
+}
+
 const SESSION_KEY = 'activeRun';
 
 export class GPSService {
@@ -30,22 +42,37 @@ export class GPSService {
   private tickTimer: number | null = null;
   private nextPointReanchor: boolean = false;
 
+  // GPS acquisition diagnostics
+  private gpsState: string = 'idle';
+  private rawCallbackCount: number = 0;
+  private acceptedPointCount: number = 0;
+  private rejectedPointCount: number = 0;
+  private lastRawFixAt: number = 0;
+  private lastError: string | null = null;
+  private lastAccuracy: number | null = null;
+  private permissionStatus: string = 'unknown';
+  private watcherActive: boolean = false;
+
   private onPoint?: (point: GPSPoint) => void;
   private onStatusChange?: (status: RunStatus) => void;
   private onStatsUpdate?: (stats: RunStats) => void;
   private onSignalChange?: (lost: boolean) => void;
   private onError?: (message: string) => void;
+  private onGpsStateChange?: (state: string) => void;
+  private onDiagnosticsChange?: (diag: GPSDiagnostics) => void;
 
   private readonly MAX_ACCURACY = 40;
   private readonly MAX_SPEED = 15;
   private readonly MAX_GAP_SEC = 15;
-  private readonly SIGNAL_LOST_MS = 10000;
+  private readonly SIGNAL_LOST_MS = 30000; // 30s without raw GPS update = lost
 
   setOnPoint(cb: (point: GPSPoint) => void) { this.onPoint = cb; }
   setOnStatusChange(cb: (status: RunStatus) => void) { this.onStatusChange = cb; }
   setOnStatsUpdate(cb: (stats: RunStats) => void) { this.onStatsUpdate = cb; }
   setOnSignalChange(cb: (lost: boolean) => void) { this.onSignalChange = cb; }
   setOnError(cb: (message: string) => void) { this.onError = cb; }
+  setOnGpsStateChange(cb: (state: string) => void) { this.onGpsStateChange = cb; }
+  setOnDiagnosticsChange(cb: (diag: GPSDiagnostics) => void) { this.onDiagnosticsChange = cb; }
 
   getStatus(): RunStatus { return this.status; }
   getRecordedPoints(): GPSPoint[] { return [...this.recordedPoints]; }
@@ -54,30 +81,72 @@ export class GPSService {
   isSignalLost(): boolean { return this.signalLost; }
   setWeight(kg: number) { if (isFinite(kg) && kg > 0) this.weightKg = kg; }
 
+  // Diagnostic getters
+  getGpsState(): string { return this.gpsState; }
+  getPermissionStatus(): string { return this.permissionStatus; }
+  isWatcherActive(): boolean { return this.watcherActive; }
+  getRawCallbackCount(): number { return this.rawCallbackCount; }
+  getAcceptedPointCount(): number { return this.acceptedPointCount; }
+  getRejectedPointCount(): number { return this.rejectedPointCount; }
+  getLastAccuracy(): number | null { return this.lastAccuracy; }
+  getLastError(): string | null { return this.lastError; }
+  getLastRawFixAt(): number { return this.lastRawFixAt; }
+  getDiagnostics(): GPSDiagnostics {
+    return {
+      gpsState: this.gpsState,
+      permissionStatus: this.permissionStatus,
+      watcherActive: this.watcherActive,
+      rawCallbackCount: this.rawCallbackCount,
+      acceptedPointCount: this.acceptedPointCount,
+      rejectedPointCount: this.rejectedPointCount,
+      lastAccuracy: this.lastAccuracy,
+      lastRawFixAgeMs: this.lastRawFixAt > 0 ? Date.now() - this.lastRawFixAt : 0,
+      lastError: this.lastError,
+    };
+  }
+
   async start(): Promise<void> {
     if (this.status !== 'idle') return;
     if (!('geolocation' in navigator)) {
       throw new Error('Geolocation is not supported by this browser.');
     }
+
+    // Query permission status
     if (navigator.permissions) {
       try {
         const perm = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+        this.permissionStatus = perm.state;
         if (perm.state === 'denied') {
           throw new Error('Location permission is denied. Allow location access in your browser settings.');
         }
+        perm.addEventListener('change', () => {
+          this.permissionStatus = perm.state;
+          this.emitDiagnostics();
+        });
       } catch (e) {
         if (e instanceof Error && e.message.startsWith('Location permission')) throw e;
+        this.permissionStatus = 'unknown';
       }
     }
 
     this.reset();
     this.startTime = Date.now();
     this.lastFixAt = this.startTime;
+    this.lastRawFixAt = 0; // No raw fix yet
+    this.gpsState = 'WAITING_FOR_GPS';
+    this.rawCallbackCount = 0;
+    this.acceptedPointCount = 0;
+    this.rejectedPointCount = 0;
+    this.lastError = null;
+    this.lastAccuracy = null;
+    this.watcherActive = false;
     this.status = 'running';
     this.startWatch();
     this.startTick();
     this.onStatusChange?.(this.status);
+    this.onGpsStateChange?.(this.gpsState);
     this.emitStats();
+    this.emitDiagnostics();
     this.persistSession();
   }
 
@@ -88,6 +157,7 @@ export class GPSService {
     this.stopWatch();
     this.onStatusChange?.(this.status);
     this.emitStats();
+    this.emitDiagnostics();
     this.persistSession();
   }
 
@@ -101,9 +171,13 @@ export class GPSService {
     this.lastPoint = null;
     this.nextPointReanchor = true;
     this.lastFixAt = Date.now();
+    this.lastRawFixAt = 0; // Reset - need new raw fix
+    this.gpsState = 'WAITING_FOR_GPS';
     this.startWatch();
     this.onStatusChange?.(this.status);
+    this.onGpsStateChange?.(this.gpsState);
     this.emitStats();
+    this.emitDiagnostics();
     this.persistSession();
   }
 
@@ -143,7 +217,9 @@ export class GPSService {
 
     this.reset();
     this.status = 'idle';
+    this.gpsState = 'idle';
     this.onStatusChange?.(this.status);
+    this.onGpsStateChange?.(this.gpsState);
     GPSService.clearSession();
     return activity;
   }
@@ -154,10 +230,17 @@ export class GPSService {
       this.watchId = navigator.geolocation.watchPosition(
         (pos) => this.handlePosition(pos),
         (err) => this.handleError(err),
-        { enableHighAccuracy: true, maximumAge: 1000, timeout: 30000 }
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 }
       );
+      this.watcherActive = true;
+      this.emitDiagnostics();
     } catch (e: any) {
-      this.onError?.(e?.message || 'Failed to start GPS watch');
+      this.watcherActive = false;
+      this.lastError = e?.message || 'Failed to start GPS watch';
+      this.gpsState = 'error';
+      this.onError?.(this.lastError);
+      this.onGpsStateChange?.(this.gpsState);
+      this.emitDiagnostics();
     }
   }
 
@@ -166,19 +249,31 @@ export class GPSService {
       try { navigator.geolocation.clearWatch(this.watchId); } catch {}
       this.watchId = null;
     }
+    this.watcherActive = false;
+    this.emitDiagnostics();
   }
 
   private startTick(): void {
     this.stopTick();
     this.tickTimer = window.setInterval(() => {
       if (this.status === 'running') {
-        const lost = this.lastFixAt > 0 && (Date.now() - this.lastFixAt) > this.SIGNAL_LOST_MS;
-        if (lost !== this.signalLost) {
-          this.signalLost = lost;
-          this.onSignalChange?.(lost);
+        // Only check for signal loss if we've had at least one raw GPS fix
+        if (this.lastRawFixAt > 0) {
+          const lost = (Date.now() - this.lastRawFixAt) > this.SIGNAL_LOST_MS;
+          if (lost !== this.signalLost) {
+            this.signalLost = lost;
+            if (lost) {
+              this.gpsState = 'lost';
+            } else if (this.gpsState === 'lost') {
+              this.gpsState = 'active';
+            }
+            this.onSignalChange?.(lost);
+            this.onGpsStateChange?.(this.gpsState);
+          }
         }
       }
       this.emitStats();
+      this.emitDiagnostics();
     }, 1000);
   }
 
@@ -191,6 +286,10 @@ export class GPSService {
 
   private handlePosition(pos: GeolocationPosition): void {
     if (this.status !== 'running') return;
+
+    // Track raw GPS callback regardless of filter result
+    this.rawCallbackCount++;
+    this.lastRawFixAt = Date.now();
     const { latitude, longitude, altitude, accuracy } = pos.coords;
     const raw: GPSPoint = {
       lat: latitude,
@@ -199,13 +298,27 @@ export class GPSService {
       accuracy: accuracy ?? 999,
       timestamp: pos.timestamp || Date.now(),
     };
+    this.lastAccuracy = (accuracy !== undefined && accuracy !== null) ? accuracy : null;
+
     const result = filterPoint(raw, this.lastPoint, {
       maxAccuracy: this.MAX_ACCURACY,
       maxSpeed: this.MAX_SPEED,
       maxGapSec: this.MAX_GAP_SEC,
     });
-    if (!result) return;
 
+    if (!result) {
+      this.rejectedPointCount++;
+      // Raw fix arrived but point rejected - GPS is still communicating
+      if (this.gpsState === 'WAITING_FOR_GPS') {
+        // Still waiting for first valid point
+      }
+      this.onGpsStateChange?.(this.gpsState);
+      this.emitDiagnostics();
+      return;
+    }
+
+    // Point accepted
+    this.acceptedPointCount++;
     let point = result.point;
     if (this.nextPointReanchor || result.reanchor) {
       point = { ...point, reanchor: true };
@@ -215,6 +328,12 @@ export class GPSService {
     this.recordedPoints.push(point);
     this.lastPoint = point;
     this.lastFixAt = Date.now();
+
+    // Transition from waiting to active
+    if (this.gpsState === 'WAITING_FOR_GPS') {
+      this.gpsState = 'active';
+      this.onGpsStateChange?.(this.gpsState);
+    }
     if (this.signalLost) {
       this.signalLost = false;
       this.onSignalChange?.(false);
@@ -222,18 +341,28 @@ export class GPSService {
     this.onPoint?.(point);
     this.persistSession();
     this.emitStats();
+    this.emitDiagnostics();
   }
 
   private handleError(err: any): void {
     console.error('GPS error:', err);
     const code = err?.code;
+    let message = 'Unknown GPS error';
     if (code === 1) {
-      this.onError?.('Location permission denied during tracking.');
+      message = 'Location permission denied during tracking.';
+      this.gpsState = 'error';
+      this.permissionStatus = 'denied';
     } else if (code === 2) {
-      this.onError?.('GPS signal unavailable. Trying to recover...');
+      message = 'GPS signal unavailable. Trying to recover...';
+      // Keep current state - GPS may recover
     } else if (code === 3) {
-      this.onError?.('GPS request timed out.');
+      message = 'GPS request timed out. Retrying...';
+      // Keep current state - timeout is not permanent
     }
+    this.lastError = message;
+    this.onError?.(message);
+    this.onGpsStateChange?.(this.gpsState);
+    this.emitDiagnostics();
   }
 
   private emitStats(): void {
@@ -261,6 +390,11 @@ export class GPSService {
     });
   }
 
+  private emitDiagnostics(): void {
+    if (!this.onDiagnosticsChange) return;
+    this.onDiagnosticsChange(this.getDiagnostics());
+  }
+
   private reset(): void {
     this.stopWatch();
     this.stopTick();
@@ -271,6 +405,14 @@ export class GPSService {
     this.lastFixAt = 0;
     this.signalLost = false;
     this.nextPointReanchor = false;
+    this.gpsState = 'idle';
+    this.rawCallbackCount = 0;
+    this.acceptedPointCount = 0;
+    this.rejectedPointCount = 0;
+    this.lastRawFixAt = 0;
+    this.lastError = null;
+    this.lastAccuracy = null;
+    this.watcherActive = false;
   }
 
   private persistSession(): void {
@@ -322,8 +464,10 @@ export class GPSService {
       : session.startTime;
     this.pauseStart = (session.status === 'paused' && session.pauseStart > 0) ? session.pauseStart : lastTs;
     this.status = 'paused';
+    this.gpsState = 'idle';
     this.onStatusChange?.(this.status);
     this.emitStats();
+    this.emitDiagnostics();
     this.persistSession();
   }
 }

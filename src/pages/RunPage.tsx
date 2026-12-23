@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { gps, GPSService } from '../services/gps';
+import { gps, GPSService, type GPSDiagnostics } from '../services/gps';
 import { formatDuration, formatPace } from '../services/stats';
 import MapView from '../components/MapView';
 import { acquireWakeLock, releaseWakeLock } from '../services/wakelock';
@@ -13,6 +13,8 @@ export default function RunPage() {
   const [stats, setStats] = useState<RunStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [signalLost, setSignalLost] = useState(false);
+  const [gpsState, setGpsState] = useState<string>('idle');
+  const [diagnostics, setDiagnostics] = useState<GPSDiagnostics | null>(null);
 
   useEffect(() => {
     const recovered = GPSService.recoverSession();
@@ -27,8 +29,11 @@ export default function RunPage() {
     gps.setOnPoint((p) => setPoints((prev) => [...prev, p]));
     gps.setOnStatsUpdate(setStats);
     gps.setOnSignalChange(setSignalLost);
+    gps.setOnGpsStateChange(setGpsState);
+    gps.setOnDiagnosticsChange(setDiagnostics);
     return () => {
-      gps.setOnStatusChange(() => {});
+      gps.setOnGpsStateChange(() => {});
+      gps.setOnDiagnosticsChange(() => {});
       gps.setOnPoint(() => {});
       gps.setOnStatsUpdate(() => {});
       gps.setOnSignalChange(() => {});
@@ -96,9 +101,21 @@ export default function RunPage() {
         <strong>Status:</strong> {status}
       </div>
 
-      {signalLost && (
+      {signalLost || diagnostics?.gpsState === 'lost' && (
         <div style={{ marginBottom: '1rem', color: '#dc2626', background: '#fee2e2', padding: '0.5rem 1rem', borderRadius: 6, fontSize: 14 }}>
           GPS signal lost. Trying to recover...
+        </div>
+      )}
+      {diagnostics && (
+        <div style={{ marginBottom: '1rem', background: '#e5e7eb', padding: '0.5rem 1rem', borderRadius: 6, fontSize: 12 }}>
+          <div style={{ fontSize: 12, color: '#666' }}><strong>GPS State:</strong> {diagnostics.gpsState}</div>
+          <div style={{ fontSize: 12, color: '#666' }}><strong>Watcher:</strong> {diagnostics.watcherActive ? 'Active' : 'Inactive'}</div>
+          <div style={{ fontSize: 12, color: '#666' }}><strong>Raw callbacks:</strong> {diagnostics.rawCallbackCount}</div>
+          <div style={{ fontSize: 12, color: '#666' }}><strong>Accepted:</strong> {diagnostics.acceptedPointCount}</div>
+          <div style={{ fontSize: 12, color: '#666' }}><strong>Rejected:</strong> {diagnostics.rejectedPointCount}</div>
+          <div style={{ fontSize: 12, color: '#666' }}><strong>Last accuracy:</strong> {diagnostics.lastAccuracy !== null ? diagnostics.lastAccuracy + ' m' : 'N/A'} meters</div>
+          <div style={{ fontSize: 12, color: '#666' }}><strong>Fix age:</strong> {diagnostics.lastRawFixAgeMs > 0 ? Math.floor(diagnostics.lastRawFixAgeMs / 1000) + 's' : '0s'} since last raw update</div>
+          <div style={{ fontSize: 12, color: '#666' }}><strong>Error:</strong> {diagnostics.lastError || 'None'}</div>
         </div>
       )}
 
