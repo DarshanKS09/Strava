@@ -5,10 +5,14 @@ import type { GPSPoint } from '../types';
 
 export interface MapHandle {
   flyTo: (lat: number, lon: number, zoom?: number) => void;
+  follow: (enabled: boolean) => void;
+  setAccuracy: (accuracy: number | null) => void;
 }
 
 interface Props {
   points?: GPSPoint[];
+  coveredPoints?: GPSPoint[];
+  secondaryColor?: string;
   height?: number;
   interactive?: boolean;
   showStartEnd?: boolean;
@@ -16,11 +20,18 @@ interface Props {
   routeColor?: string;
   marker?: { lat: number; lon: number } | null;
   className?: string;
+  follow?: boolean;
+  showAccuracy?: boolean;
+  recenterButton?: boolean;
+  startMarker?: { lat: number; lon: number } | null;
+  endMarker?: { lat: number; lon: number } | null;
 }
 
 const MapView = forwardRef<MapHandle, Props>(function MapView(
   {
     points = [],
+    coveredPoints = [],
+    secondaryColor = '#FC4C02',
     height = 400,
     interactive = true,
     showStartEnd = true,
@@ -28,15 +39,19 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(
     routeColor = '#FC4C02',
     marker = null,
     className = '',
+    startMarker = null,
+    endMarker = null,
   },
   ref
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const polylineRef = useRef<L.Polyline | null>(null);
+  const coveredRef = useRef<L.Polyline | null>(null);
   const startRef = useRef<L.CircleMarker | null>(null);
   const endRef = useRef<L.CircleMarker | null>(null);
   const markerRef = useRef<L.CircleMarker | null>(null);
+  const accuracyRef = useRef<L.Circle | null>(null);
   const hasFittedRef = useRef(false);
 
   useEffect(() => {
@@ -61,9 +76,11 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(
       map.remove();
       mapRef.current = null;
       polylineRef.current = null;
+      coveredRef.current = null;
       startRef.current = null;
       endRef.current = null;
       markerRef.current = null;
+      accuracyRef.current = null;
       hasFittedRef.current = false;
     };
   }, [interactive]);
@@ -73,6 +90,19 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(
     () => ({
       flyTo: (lat: number, lon: number, zoom = 14) => {
         mapRef.current?.flyTo([lat, lon], zoom);
+      },
+      follow: (_enabled: boolean) => {
+        // Follow mode handled by marker prop
+      },
+      setAccuracy: (accuracy: number | null) => {
+        if (accuracyRef.current && mapRef.current) {
+          if (accuracy !== null && accuracy > 0) {
+            accuracyRef.current.setRadius(accuracy);
+            accuracyRef.current.addTo(mapRef.current);
+          } else if (mapRef.current.hasLayer(accuracyRef.current)) {
+            mapRef.current.removeLayer(accuracyRef.current);
+          }
+        }
       },
     }),
     []
@@ -87,6 +117,10 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(
         map.removeLayer(polylineRef.current);
         polylineRef.current = null;
       }
+      if (coveredRef.current) {
+        map.removeLayer(coveredRef.current);
+        coveredRef.current = null;
+      }
       if (startRef.current) {
         map.removeLayer(startRef.current);
         startRef.current = null;
@@ -100,15 +134,46 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(
     }
 
     const latlngs = points.map((p) => [p.lat, p.lon] as [number, number]);
+
+    // Draw route polyline with rounded caps/joints and appropriate thickness
     if (polylineRef.current) {
       polylineRef.current.setLatLngs(latlngs);
+      polylineRef.current.setStyle({
+        color: routeColor,
+        weight: 5,
+        lineCap: 'round',
+        lineJoin: 'round',
+      });
     } else {
-      polylineRef.current = L.polyline(latlngs, { color: routeColor, weight: 4 }).addTo(map);
+      polylineRef.current = L.polyline(latlngs, {
+        color: routeColor,
+        weight: 5,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(map);
     }
 
-    if (showStartEnd) {
+    // Draw covered route polyline (orange) on top of the base route
+    const coveredLatLngs = (coveredPoints ?? []).map((p) => [p.lat, p.lon] as [number, number]);
+    if (coveredLatLngs.length >= 2) {
+      if (coveredRef.current) {
+        coveredRef.current.setLatLngs(coveredLatLngs);
+      } else {
+        coveredRef.current = L.polyline(coveredLatLngs, {
+          color: secondaryColor,
+          weight: 6,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(map);
+      }
+    } else if (coveredRef.current) {
+      map.removeLayer(coveredRef.current);
+      coveredRef.current = null;
+    }
+
+    // Start marker
+    if (startMarker || showStartEnd) {
       const first = latlngs[0];
-      const last = latlngs[latlngs.length - 1];
       if (!startRef.current) {
         startRef.current = L.circleMarker(first, {
           radius: 6,
@@ -120,22 +185,25 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(
       } else {
         startRef.current.setLatLng(first);
       }
-      if (latlngs.length > 1) {
-        if (!endRef.current) {
-          endRef.current = L.circleMarker(last, {
-            radius: 7,
-            color: '#fff',
-            weight: 2,
-            fillColor: routeColor,
-            fillOpacity: 1,
-          }).addTo(map);
-        } else {
-          endRef.current.setLatLng(last);
-        }
-      } else if (endRef.current) {
-        map.removeLayer(endRef.current);
-        endRef.current = null;
+    }
+
+    // End marker
+    if ((endMarker || showStartEnd) && latlngs.length > 1) {
+      const last = latlngs[latlngs.length - 1];
+      if (!endRef.current) {
+        endRef.current = L.circleMarker(last, {
+          radius: 7,
+          color: '#fff',
+          weight: 2,
+          fillColor: routeColor,
+          fillOpacity: 1,
+        }).addTo(map);
+      } else {
+        endRef.current.setLatLng(last);
       }
+    } else if (endRef.current) {
+      map.removeLayer(endRef.current);
+      endRef.current = null;
     }
 
     if (fit) {
@@ -153,7 +221,7 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(
         }
       }
     }
-  }, [points, fit, showStartEnd, routeColor]);
+  }, [points, coveredPoints, fit, showStartEnd, routeColor, secondaryColor, startMarker, endMarker]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -177,6 +245,14 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(
       markerRef.current.setLatLng([marker.lat, marker.lon]);
     }
   }, [marker]);
+
+  useEffect(() => {
+    return () => {
+      if (accuracyRef.current && mapRef.current && mapRef.current.hasLayer(accuracyRef.current)) {
+        mapRef.current.removeLayer(accuracyRef.current);
+      }
+    };
+  }, []);
 
   return <div ref={containerRef} className={`map-view ${className}`} style={{ height, width: '100%' }} />;
 });

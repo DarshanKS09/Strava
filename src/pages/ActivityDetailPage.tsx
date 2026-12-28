@@ -61,6 +61,8 @@ export default function ActivityDetailPage() {
 
   const hasRoute = activity.route.length >= 2;
   const pauseCount = activity.pauses?.length ?? 0;
+  const startMarker = hasRoute ? { lat: activity.route[0].lat, lon: activity.route[0].lon } : null;
+  const endMarker = hasRoute && activity.route.length > 1 ? { lat: activity.route[activity.route.length - 1].lat, lon: activity.route[activity.route.length - 1].lon } : null;
 
   return (
     <div className="page">
@@ -75,7 +77,7 @@ export default function ActivityDetailPage() {
       </header>
 
       {hasRoute ? (
-        <MapView points={activity.route} height={300} />
+        <MapView points={activity.route} height={300} startMarker={startMarker} endMarker={endMarker} showStartEnd={true} />
       ) : (
         <div className="card">
           <div className="muted">No GPS route was recorded for this activity.</div>

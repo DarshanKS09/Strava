@@ -178,12 +178,38 @@ export class GPSService {
       throw new Error('Geolocation is not supported by this browser.');
     }
 
-    // Query permission status
+    // Reset and set initial state IMMEDIATELY so the UI updates without delay.
+    this.reset();
+    this.startTime = Date.now();
+    this.lastRawFixAt = 0; // No raw fix yet
+    this.gpsState = 'WAITING_FOR_GPS';
+    this.rawCallbackCount = 0;
+    this.acceptedPointCount = 0;
+    this.rejectedPointCount = 0;
+    this.lastError = null;
+    this.lastAccuracy = null;
+    this.watcherActive = false;
+    this.status = 'running';
+    this.startTick();
+    this.onStatusChange?.(this.status);
+    this.onGpsStateChange?.(this.gpsState);
+    this.emitStats();
+    this.emitDiagnostics();
+
+    // Query permission status (after state is already set so UI shows RECORDING immediately)
     if (navigator.permissions) {
       try {
         const perm = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
         this.permissionStatus = perm.state;
         if (perm.state === 'denied') {
+          // Revert state and throw
+          this.stopTick();
+          this.reset();
+          this.status = 'idle';
+          this.gpsState = 'idle';
+          this.onStatusChange?.(this.status);
+          this.onGpsStateChange?.(this.gpsState);
+          this.emitDiagnostics();
           throw new Error('Location permission is denied. Allow location access in your browser settings.');
         }
         perm.addEventListener('change', () => {
@@ -196,23 +222,8 @@ export class GPSService {
       }
     }
 
-    this.reset();
-    this.startTime = Date.now();
-    this.lastRawFixAt = 0; // No raw fix yet
-    this.gpsState = 'WAITING_FOR_GPS';
-    this.rawCallbackCount = 0;
-    this.acceptedPointCount = 0;
-    this.rejectedPointCount = 0;
-    this.lastError = null;
-    this.lastAccuracy = null;
-    this.watcherActive = false;
-    this.status = 'running';
+    // Start the GPS watcher now
     this.startWatch();
-    this.startTick();
-    this.onStatusChange?.(this.status);
-    this.onGpsStateChange?.(this.gpsState);
-    this.emitStats();
-    this.emitDiagnostics();
     this.persistSession();
   }
 

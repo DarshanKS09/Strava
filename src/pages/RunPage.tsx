@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Play, Pause, Square, AlertTriangle, ChevronDown, ChevronUp, Check, RefreshCw } from 'lucide-react';
+import { Play, Pause, Square, AlertTriangle, ChevronDown, ChevronUp, Check, RefreshCw, Navigation, Minimize2, Maximize2 } from 'lucide-react';
 import { gps, GPSService, type GPSDiagnostics } from '../services/gps';
 import { formatDuration, formatPace } from '../services/stats';
 import MapView from '../components/MapView';
@@ -12,11 +12,11 @@ import { activityTitle, formatDateLong, formatClock } from '../utils/activity';
 import type { GPSPoint, RunStats, Activity } from '../types';
 
 function gpsChip(state: string | undefined): { cls: string; label: string } {
-  if (state === 'active') return { cls: 'active', label: 'GPS active' };
-  if (state === 'lost') return { cls: 'lost', label: 'GPS signal lost' };
-  if (state === 'error') return { cls: 'error', label: 'GPS error' };
-  if (state === 'WAITING_FOR_GPS') return { cls: 'waiting', label: 'Acquiring GPS' };
-  return { cls: '', label: 'GPS idle' };
+  if (state === 'active') return { cls: 'active', label: 'GPS: Strong signal' };
+  if (state === 'lost') return { cls: 'lost', label: 'GPS: Signal lost' };
+  if (state === 'error') return { cls: 'error', label: 'GPS: Error' };
+  if (state === 'WAITING_FOR_GPS') return { cls: 'waiting', label: 'GPS: Searching for signal...' };
+  return { cls: '', label: 'GPS: Idle' };
 }
 
 export default function RunPage() {
@@ -33,6 +33,8 @@ export default function RunPage() {
   const [idlePoint, setIdlePoint] = useState<GPSPoint | null>(null);
   const [showDiag, setShowDiag] = useState(false);
   const [finished, setFinished] = useState<Activity | null>(null);
+  const [statsExpanded, setStatsExpanded] = useState(false);
+  const [followMode, setFollowMode] = useState(true);
 
   useEffect(() => {
     if (profile) gps.setWeight(profile.weightKg);
@@ -179,20 +181,37 @@ export default function RunPage() {
               <div className="record-metric-label">Moving time</div>
             </div>
             <div className="record-metric">
+              <div className="record-metric-value">{formatDuration(finished.elapsedMs)}</div>
+              <div className="record-metric-label">Elapsed time</div>
+            </div>
+            <div className="record-metric">
               <div className="record-metric-value">{formatPace(finished.avgPaceMinPerKm)}</div>
               <div className="record-metric-label">Avg pace /km</div>
             </div>
             <div className="record-metric">
+              <div className="record-metric-value">{formatPace(finished.bestPaceMinPerKm)}</div>
+              <div className="record-metric-label">Fastest pace /km</div>
+            </div>
+            <div className="record-metric">
               <div className="record-metric-value">{Math.round(finished.elevationGainM)}</div>
-              <div className="record-metric-label">Elevation (m)</div>
+              <div className="record-metric-label">Elevation gain (m)</div>
+            </div>
+            <div className="record-metric">
+              <div className="record-metric-value">{finished.calories}</div>
+              <div className="record-metric-label">Calories</div>
             </div>
           </div>
+          {finished.route.length >= 2 && (
+            <div className="finish-map-preview">
+              <MapView points={finished.route} height={180} fit={true} />
+            </div>
+          )}
           <div className="finish-actions">
             <Link className="btn btn-primary" to={`/activity/${finished.id}`}>
               View Activity
             </Link>
             <Link className="btn btn-secondary" to={`/replay/${finished.id}`}>
-              <Play size={16} /> 3D Replay
+              <Play size={16} /> View Replay
             </Link>
             <button className="btn btn-ghost" onClick={handleNewRun}>
               New Run
@@ -205,19 +224,28 @@ export default function RunPage() {
 
   const chip = gpsChip(diagnostics?.gpsState);
   const distanceKm = (stats?.distanceMeters ?? 0) / 1000;
+  const currentLocation = points.length > 0
+    ? { lat: points[points.length - 1].lat, lon: points[points.length - 1].lon }
+    : (idlePoint ? { lat: idlePoint.lat, lon: idlePoint.lon } : null);
 
   if (isRunning || isPaused) {
     return (
-      <div className="page record-page">
-        <header className="page-header">
-          <h1 className="page-title">{isPaused ? 'Paused' : 'Recording'}</h1>
-        </header>
+      <div className="page record-page record-page-live">
+        <div className="record-live-header">
+          <span className={`record-status-badge ${isPaused ? 'paused' : ''}`}>
+            {isPaused ? 'PAUSED' : 'RECORDING'}
+          </span>
+          <span className={`gps-chip ${chip.cls}`}>
+            <span className="dot" /> {chip.label}
+          </span>
+        </div>
+
         {error && (
           <div className="alert alert-error">
             <AlertTriangle size={16} /> {error}
           </div>
         )}
-        {signalLost && (
+        {signalLost && !isPaused && (
           <div className="alert alert-error">
             <AlertTriangle size={16} /> GPS signal lost. Trying to recover...
           </div>
@@ -228,39 +256,67 @@ export default function RunPage() {
           </div>
         )}
 
-        <div className="record-live-header">
-          <span className={`record-status-badge ${isPaused ? 'paused' : ''}`}>
-            {isPaused ? 'PAUSED' : 'RECORDING'}
-          </span>
-          <span className={`gps-chip ${chip.cls}`}>
-            <span className="dot" /> {chip.label}
-          </span>
+        {/* Map-first layout: map occupies 60-70% of screen height */}
+        <div className="record-map-wrap">
+          <MapView
+            points={points}
+            height={statsExpanded ? 200 : 400}
+            marker={currentLocation}
+            routeColor="#FC4C02"
+            fit={false}
+            showStartEnd={true}
+            follow={followMode}
+            className="record-map"
+          />
+          {/* Recenter button overlay */}
+          <button
+            className="map-overlay-btn recenter-btn"
+            onClick={() => {
+              if (currentLocation) {
+                setFollowMode(true);
+              }
+            }}
+            aria-label="Recenter map"
+            title="Recenter"
+          >
+            <Navigation size={18} />
+          </button>
         </div>
 
-        <div className="record-metrics">
-          <div className="record-metric record-metric-main">
-            <div className="record-metric-value">{distanceKm.toFixed(2)}</div>
-            <div className="record-metric-label">Distance (km)</div>
-          </div>
-          <div className="record-metric">
-            <div className="record-metric-value">{formatDuration(stats?.movingMs ?? 0)}</div>
-            <div className="record-metric-label">Duration</div>
-          </div>
-          <div className="record-metric">
-            <div className="record-metric-value">{formatPace(stats?.currentPaceMinPerKm ?? Infinity)}</div>
-            <div className="record-metric-label">Current pace /km</div>
-          </div>
-          <div className="record-metric">
-            <div className="record-metric-value">{formatPace(stats?.avgPaceMinPerKm ?? Infinity)}</div>
-            <div className="record-metric-label">Average pace /km</div>
-          </div>
-          <div className="record-metric">
-            <div className="record-metric-value">{Math.round(stats?.elevationGainM ?? 0)}</div>
-            <div className="record-metric-label">Elevation gain (m)</div>
+        {/* Stats panel - expandable/collapsible */}
+        <div className={`record-stats-panel ${statsExpanded ? 'expanded' : ''}`}>
+          <button
+            className="stats-toggle"
+            onClick={() => setStatsExpanded(!statsExpanded)}
+            aria-label={statsExpanded ? 'Minimize stats' : 'Expand stats'}
+          >
+            {statsExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            <span>{statsExpanded ? 'Minimize' : 'Expand'} stats</span>
+          </button>
+
+          <div className="record-metrics">
+            <div className="record-metric record-metric-main">
+              <div className="record-metric-value">{distanceKm.toFixed(2)}</div>
+              <div className="record-metric-label">DISTANCE (km)</div>
+            </div>
+            <div className="record-metric">
+              <div className="record-metric-value">{formatDuration(stats?.movingMs ?? 0)}</div>
+              <div className="record-metric-label">DURATION</div>
+            </div>
+            <div className="record-metric">
+              <div className="record-metric-value">{formatPace(stats?.avgPaceMinPerKm ?? Infinity)}</div>
+              <div className="record-metric-label">AVERAGE PACE /km</div>
+            </div>
+            <div className="record-metric">
+              <div className="record-metric-value">{formatPace(stats?.currentPaceMinPerKm ?? Infinity)}</div>
+              <div className="record-metric-label">CURRENT PACE /km</div>
+            </div>
+            <div className="record-metric">
+              <div className="record-metric-value">{Math.round(stats?.elevationGainM ?? 0)}</div>
+              <div className="record-metric-label">ELEVATION GAIN (m)</div>
+            </div>
           </div>
         </div>
-
-        <MapView points={points} height={220} />
 
         <div className="record-controls">
           {isRunning ? (
@@ -307,7 +363,7 @@ export default function RunPage() {
                 <div className="diag-item">
                   <span className="diag-label">Accuracy</span>
                   <span className="diag-value">
-                    {diagnostics.lastAccuracy !== null ? `${Math.round(diagnostics.lastAccuracy)} m` : 'N/A'}
+                    {diagnostics.lastAccuracy !== null ? `±${Math.round(diagnostics.lastAccuracy)} m` : 'N/A'}
                   </span>
                 </div>
                 <div className="diag-item">
@@ -359,7 +415,7 @@ export default function RunPage() {
         </div>
       )}
       <div className="card record-shell">
-        <MapView points={idlePoint ? [idlePoint] : []} showStartEnd={false} height={240} />
+        <MapView points={idlePoint ? [idlePoint] : []} showStartEnd={false} height={240} marker={idlePoint ? { lat: idlePoint.lat, lon: idlePoint.lon } : null} />
         <div className="record-status-row">
           <span className={`gps-chip ${idlePoint ? 'waiting' : ''}`}>
             <span className="dot" /> {idlePoint ? 'Location ready' : 'Waiting for location'}
